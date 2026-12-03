@@ -44,11 +44,11 @@ OPTIONS = {
     "domain": 24,
 }
 
-DUID_MIN = {1: 2, 2: 6, 3: 4, 4: 18}
+DUID_MIN = {1: 6, 2: 6, 3: 4, 4: 18}
 
 POLICY_REQUIRED = {
     1: ("clientid",),
-    3: ("clientid",),
+    3: ("clientid", "serverid"),
     5: ("clientid", "serverid"),
     7: ("clientid", "serverid"),
     11: ("clientid",),
@@ -102,7 +102,7 @@ def decode_options(blob):
     items = _scan(blob)
     last = 0
     for item in items:
-        if item["code"] < last:
+        if item["code"] <= last:
             raise ValueError(ERROR)
         last = item["code"]
     if len(items) > MAX_OPTIONS:
@@ -113,7 +113,7 @@ def decode_options(blob):
 def parse_message(raw):
     """Header plus a lenient option scan; ordering is judged later."""
     data = bytes(raw)
-    if len(data) < 2:
+    if len(data) < 4:
         raise ValueError(ERROR)
     kind = data[0]
     if kind not in MESSAGE_TYPES:
@@ -171,7 +171,7 @@ def _check_domains(value):
                 raise ValueError(ERROR)
             if pos + size > len(data):
                 raise ValueError(ERROR)
-            labels.append(data[pos : pos + size])
+            labels.append(data[pos : pos + size].lower())
             pos += size
         names.append(b".".join(labels))
     if not names or len(names) > MAX_DOMAINS:
@@ -187,6 +187,7 @@ def message_digest(message):
     parsed = message if isinstance(message, dict) else parse_message(message)
     blob = bytearray()
     blob.append(parsed["type"])
+    blob.extend(bytes(parsed["txid"]))
     for item in parsed["options"]:
         blob.extend(item["code"].to_bytes(2, "big"))
         blob.extend(len(item["value"]).to_bytes(2, "big"))
@@ -236,11 +237,12 @@ def open_guard_session(raw, policy=None):
     result["txid"] = message["txid"]
 
     result["stage"] = "canonical"
+    domains = ()
     try:
         options = decode_options(bytes(raw)[4:])
         domain = _find(options, OPTIONS["domain"])
         if domain is not None:
-            result["domains"] = _check_domains(domain)
+            domains = _check_domains(domain)
     except ValueError:
         result["stages"] = stages[:2]
         result["reason"] = "noncanonical"
@@ -266,7 +268,7 @@ def open_guard_session(raw, policy=None):
             result["stages"] = stages[:3]
             result["reason"] = "bad_serverid"
             return result
-        if len(client) != len(server) and client == server:
+        if client == server:
             result["stages"] = stages[:3]
             result["reason"] = "squatting_identity"
             return result
@@ -278,7 +280,7 @@ def open_guard_session(raw, policy=None):
             result["stages"] = stages[:4]
             result["reason"] = "bad_timer"
             return result
-        if int.from_bytes(elapsed, "big") >= MAX_ELAPSED:
+        if int.from_bytes(elapsed, "big") > MAX_ELAPSED:
             result["stages"] = stages[:4]
             result["reason"] = "bad_timer"
             return result
@@ -290,12 +292,12 @@ def open_guard_session(raw, policy=None):
             return result
         first = int.from_bytes(binding[4:8], "big")
         second = int.from_bytes(binding[8:12], "big")
-        if first > second:
+        if first >= second:
             result["stages"] = stages[:4]
             result["reason"] = "bad_timer"
             return result
         try:
-            _ = binding[12:]
+            decode_options(binding[12:])
         except ValueError:
             result["stages"] = stages[:4]
             result["reason"] = "bad_timer"
@@ -319,4 +321,5 @@ def open_guard_session(raw, policy=None):
     result["stage"] = "verdict"
     result["stages"] = stages
     result["digest"] = message_digest(message)
+    result["domains"] = domains
     return result
